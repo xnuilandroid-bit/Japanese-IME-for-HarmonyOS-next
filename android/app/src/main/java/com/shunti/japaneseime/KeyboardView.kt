@@ -12,6 +12,7 @@ import android.os.Handler
 import android.os.Looper
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import kotlin.math.abs
 
 /**
@@ -804,16 +805,33 @@ class FlickGuideOverlayView(context: Context, private val kb: KeyboardView) : Vi
     }
 
     /**
-     * root (FrameLayout, 高さ WRAP_CONTENT) に MATCH_PARENT の子として入る。View の既定の onMeasure は
-     * AT_MOST のとき親の上限いっぱい (画面の高さ) を返すため、そのままだと root が画面いっぱいの高さになり、
-     * IME の窓ごと全画面になってキーボードが上に寄る (2026-12-26 実機報告)。
-     * 1 回目の測定 (AT_MOST) では 0 を返して親を押し広げない。高さが決まったあとの 2 回目の測定で、
-     * FrameLayout が MATCH_PARENT の子に渡す EXACTLY (root の実サイズ) のときだけ、その大きさになる。
-     * フローティングは root が minimumHeight = 画面の高さ なので、この 2 回目で画面いっぱいになる (意図どおり)
+     * root (FrameLayout) に MATCH_PARENT の子として入る重ね。View の既定の onMeasure は AT_MOST のとき
+     * 親の上限いっぱい (画面の高さ) を返すため、そのままだと root が画面いっぱいの高さになり、IME の窓ごと
+     * 全画面になってキーボードが上に寄る (2026-12-26 実機報告)。
+     *
+     * FrameLayout は MATCH_PARENT の子をもう一度測り直すが、そのループは MATCH_PARENT の子が 2 つ以上
+     * あるとき (count > 1) しか走らない。通常のレイアウトでは MATCH_PARENT の子はこの重ねの 1 つだけ
+     * (片手モードのときだけ空いた側の pane がもう 1 つある) なので、1 回目 (AT_MOST) に 0 を返すと
+     * 二度と測り直されず、高さ 0 のまま何も描かれない (2026-12-26 実機報告: ガイドが一切出ない)。
+     * そこで 2 回目の測定には頼らず、1 回目で自分の高さを決める:
+     *  - 高さが EXACTLY (2 回目の測定や、高さの決まった親) ならそのサイズ
+     *  - そうでなければ、先に測られている先頭の子 blk (キーボード本体。高さ WRAP_CONTENT) の measuredHeight と
+     *    root の minimumHeight の大きい方。FrameLayout が root の高さにする値は「子の高さの最大 + root の padding」
+     *    なので、padding は足さない (足すと root の高さを押し広げてしまう)
+     * 非フローティングでは blk の高さ (＝キーボードの描画領域。root は blk + 下の余白のまま)、
+     * フローティングでは root の minimumHeight = 画面の高さ なので画面いっぱいになる (従来どおり、意図どおり)
      */
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val w = if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.EXACTLY) MeasureSpec.getSize(widthMeasureSpec) else 0
-        val h = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.EXACTLY) MeasureSpec.getSize(heightMeasureSpec) else 0
+        val wMode = MeasureSpec.getMode(widthMeasureSpec)
+        // 幅は root と同じ (EXACTLY = 画面幅ちょうど。AT_MOST でも上限 = root の幅なので押し広げない)
+        val w = if (wMode == MeasureSpec.EXACTLY || wMode == MeasureSpec.AT_MOST) MeasureSpec.getSize(widthMeasureSpec) else 0
+        val h = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.EXACTLY) {
+            MeasureSpec.getSize(heightMeasureSpec)
+        } else {
+            val p = parent as? ViewGroup
+            val blkHeight = if (p != null && p.childCount > 0) p.getChildAt(0).measuredHeight else 0
+            maxOf(blkHeight, p?.minimumHeight ?: 0)
+        }
         setMeasuredDimension(w, h)
     }
 
@@ -821,7 +839,9 @@ class FlickGuideOverlayView(context: Context, private val kb: KeyboardView) : Vi
      * 描画は root (= キーボード本体) の範囲内で完結する: 丸いガイドの一番上は、中心を clamp した位置
      * (キーボード上端の 16dp 下) から円+影の 68.5dp ぶん上がる = キーボード上端の 52.5dp 上。
      * キーボードより上の候補まわり (提案 34dp + 候補の帯 44dp = 78dp) の中に収まる。
-     * 削除フリックのチップとラベルもキーボード上端の 45dp 上まで。どちらも root の上端 (余白なし) より下に収まる
+     * 削除フリックのチップとラベルもキーボード上端の 45dp 上まで (提案の行が無いときは上の帯が 44dp なので
+     * drawDeleteGuide が kbTop = その 44dp に合わせて高さを詰める)。どちらも root の上端 (余白なし) より下に収まる。
+     * onMeasure の高さ = blk の高さ = root の上端からキーボード下端までの範囲なので、この描画はすべて入る
      */
     override fun onDraw(canvas: Canvas) {
         if (!kb.guideShown && !kb.deleteGuideShown) return
