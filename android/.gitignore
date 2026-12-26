@@ -8,3 +8,6 @@ keystore.properties
 *.keystore
 *.apk
 *.aab
+# 例外: 固定のデバッグ署名鍵 (2026-12-26)。GitHub Actions でも同じ鍵で署名して更新を上書き
+# インストールできるようにリポジトリに入れる (公開リポジトリなので鍵とパスワードは公開)
+!fixed-debug.keystore

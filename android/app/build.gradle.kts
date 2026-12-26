@@ -30,6 +30,19 @@ android {
         versionName = "1.4.0"
         ndk { abiFilters += listOf("arm64-v8a") }
     }
+    // デバッグ署名を固定する (2026-12-26): AGP 既定のデバッグ署名はビルドのたびにランダムな鍵を作るため、
+    // 更新のたびに署名が変わり上書きインストールできない (毎回アンインストール)。CI (GitHub Actions の
+    // assembleDebug) でも手元でも同じ鍵で署名するよう、リポジトリに入れた fixed-debug.keystore を使う。
+    // fork は公開リポジトリなので鍵とパスワードも公開になる (個人利用のデバッグ署名としては許容。
+    // 気にするならリポジトリを非公開にする)。下のリリース署名 (keystore.properties) には影響しない
+    signingConfigs {
+        getByName("debug") {
+            storeFile = rootProject.file("fixed-debug.keystore")
+            storePassword = "shuntidebug"
+            keyAlias = "shuntidbg"
+            keyPassword = "shuntidebug"
+        }
+    }
     // リリースの署名: android/keystore.properties (git には入れない) があれば使う
     val ks = rootProject.file("keystore.properties")
     if (ks.exists()) {

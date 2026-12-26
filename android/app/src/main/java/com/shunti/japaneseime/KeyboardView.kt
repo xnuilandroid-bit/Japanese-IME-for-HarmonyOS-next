@@ -803,6 +803,26 @@ class FlickGuideOverlayView(context: Context, private val kb: KeyboardView) : Vi
         setWillNotDraw(false)
     }
 
+    /**
+     * root (FrameLayout, 高さ WRAP_CONTENT) に MATCH_PARENT の子として入る。View の既定の onMeasure は
+     * AT_MOST のとき親の上限いっぱい (画面の高さ) を返すため、そのままだと root が画面いっぱいの高さになり、
+     * IME の窓ごと全画面になってキーボードが上に寄る (2026-12-26 実機報告)。
+     * 1 回目の測定 (AT_MOST) では 0 を返して親を押し広げない。高さが決まったあとの 2 回目の測定で、
+     * FrameLayout が MATCH_PARENT の子に渡す EXACTLY (root の実サイズ) のときだけ、その大きさになる。
+     * フローティングは root が minimumHeight = 画面の高さ なので、この 2 回目で画面いっぱいになる (意図どおり)
+     */
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val w = if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.EXACTLY) MeasureSpec.getSize(widthMeasureSpec) else 0
+        val h = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.EXACTLY) MeasureSpec.getSize(heightMeasureSpec) else 0
+        setMeasuredDimension(w, h)
+    }
+
+    /**
+     * 描画は root (= キーボード本体) の範囲内で完結する: 丸いガイドの一番上は、中心を clamp した位置
+     * (キーボード上端の 16dp 下) から円+影の 68.5dp ぶん上がる = キーボード上端の 52.5dp 上。
+     * キーボードより上の候補まわり (提案 34dp + 候補の帯 44dp = 78dp) の中に収まる。
+     * 削除フリックのチップとラベルもキーボード上端の 45dp 上まで。どちらも root の上端 (余白なし) より下に収まる
+     */
     override fun onDraw(canvas: Canvas) {
         if (!kb.guideShown && !kb.deleteGuideShown) return
         kb.getLocationInWindow(kbLoc)
