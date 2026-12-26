@@ -71,6 +71,22 @@ class KeyboardView(
     private var flickDir = 0   // 0 タップ, 1 左, 2 上, 3 右, 4 下
     private var lastAlpha = ""  // 英字: 最後に打った小文字 (a/A キーで大文字にする)
 
+    // 削除キー (⌫) の ATOK 風 2 段階削除フリック。0 中央 (Backspace)、左 1 段 = 行頭削除、左 2 段 = 左全削除、
+    // 上 1 段 = Delete (右 1 文字)、上 2 段 = 右全削除。指を離したときに実行する
+    private var deleteStage = DEL_CENTER
+    private var deleteRepeating = false   // 長押しの連続削除が始まった
+
+    // 削除フリックのガイド (チップと操作名ラベル) を描く筆
+    private val delChipBg = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val delChipBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val delChipText = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; typeface = JpFont.get(context) }
+    private val delLabelBg = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val delLabelShadow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x55000000 }
+    private val delLabelBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val delLabelText = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; typeface = JpFont.get(context); isFakeBoldText = true }
+    private val delRect = RectF()
+    private val delRectShadow = RectF()
+
     private val timers = Handler(Looper.getMainLooper())
     private var repeating: Runnable? = null
 
@@ -189,6 +205,9 @@ class KeyboardView(
     /** いまフリックガイドを出す状態か (向きに字があるキーを押している) */
     val guideShown: Boolean get() = guideKey() != null
 
+    /** 削除キー (右上の ⌫) を押している: ATOK 風 2 段階削除フリックのガイドを出す */
+    val deleteGuideShown: Boolean get() = activeRow == 0 && activeCol == 4
+
     private fun guideKey(): Tables.FlickKey? {
         if (activeRow !in 0..3 || activeCol !in 1..3) return null
         val key = grid().getOrNull(activeRow)?.getOrNull(activeCol - 1) ?: return null
@@ -205,6 +224,104 @@ class KeyboardView(
         canvas.translate(originX, originY)
         drawFlickGuide(canvas, key, (activeCol + 0.5f) * colW(), 4 * dp + activeRow * rowH + 3 * dp)
         canvas.restore()
+    }
+
+    /**
+     * ATOK 風 2 段階削除フリックのガイドを、この KeyboardView の左上を (originX, originY) に置いた canvas に描く。
+     * 削除キーの左に 行頭削除 (左 1 段)・左全削除 (左 2 段)、上に Delete (上 1 段)・右全削除 (上 2 段) のチップを並べ、
+     * 選んでいる段だけをテーマのアクセント色にする。指で隠れないよう、キーボードの上端の帯に操作名のラベルを出す
+     */
+    fun drawDeleteGuide(canvas: Canvas, originX: Float, originY: Float) {
+        val d = dp
+        val w = colW()
+        if (w <= 0f) return
+        val dark = luminance(theme.getValue("panelBg")) < 0.4f
+        val keyCx = originX + 4.5f * w
+        val keyCy = originY + 4 * d + rowH / 2f
+        val kbTop = originY
+        val sideCw = minOf(56 * d, w - 10 * d)
+        val sideCh = minOf(28 * d, rowH - 16 * d)
+        val upCw = minOf(44 * d, w - 10 * d)
+        val upCh = minOf(20 * d, (kbTop - 2 * d) / 2 - 1.5f * d).coerceAtLeast(14 * d)
+        val left1Cx = originX + 3.5f * w
+        val left2Cx = originX + 2.5f * w
+        val up1Cy = kbTop - 3 * d - upCh / 2
+        val up2Cy = up1Cy - upCh - 2 * d
+
+        drawDeleteChip(canvas, keyCx, keyCy, sideCw, sideCh, "⌫", deleteStage == DEL_CENTER, dark)
+        drawDeleteChip(canvas, left1Cx, keyCy, sideCw, sideCh, "|×", deleteStage == DEL_LINE_LEFT, dark)
+        drawDeleteChip(canvas, left2Cx, keyCy, sideCw, sideCh, "<<×", deleteStage == DEL_ALL_LEFT, dark)
+        drawDeleteChip(canvas, keyCx, up1Cy, upCw, upCh, "×>", deleteStage == DEL_FORWARD, dark)
+        drawDeleteChip(canvas, keyCx, up2Cy, upCw, upCh, "×>>", deleteStage == DEL_ALL_RIGHT, dark)
+
+        val label = when (deleteStage) {
+            DEL_LINE_LEFT -> "左行頭削除"
+            DEL_ALL_LEFT -> "左全削除"
+            DEL_FORWARD -> "Delete"
+            DEL_ALL_RIGHT -> "右全削除"
+            else -> "Backspace"
+        }
+        val wantedCx = when (deleteStage) {
+            DEL_LINE_LEFT -> left1Cx
+            DEL_ALL_LEFT -> left2Cx
+            else -> keyCx
+        }
+        // ラベルはキーの上の帯 (候補の帯の高さ 44dp の中) に出し、右端は上向きチップに重ならない所まで
+        val maxRight = minOf(canvas.width - 4 * d, keyCx - upCw / 2 - 4 * d)
+        drawDeleteLabel(canvas, label, wantedCx, maxRight, kbTop - 22 * d)
+    }
+
+    private fun drawDeleteChip(canvas: Canvas, cx: Float, cy: Float, cw: Float, ch: Float, glyph: String, selected: Boolean, dark: Boolean) {
+        val d = dp
+        val accent = theme.getValue("accent")
+        val keyBg = theme.getValue("keyBg")
+        val base = blend(keyBg, accent, if (dark) 0.30f else 0.16f)
+        delRect.set(cx - cw / 2f, cy - ch / 2f, cx + cw / 2f, cy + ch / 2f)
+        val r = minOf(7 * d, ch * 0.32f)
+        delChipBg.color = if (selected) accent else base
+        canvas.drawRoundRect(delRect, r, r, delChipBg)
+        delChipBorder.strokeWidth = (if (selected) 1.6f else 1f) * d
+        delChipBorder.color = if (selected) blend(accent, Color.WHITE, 0.45f) else blend(accent, base, 0.45f)
+        canvas.drawRoundRect(delRect, r, r, delChipBorder)
+        delChipText.textSize = minOf(ch * 0.60f, 16 * d)
+        delChipText.color = if (selected) accentInk(accent) else readableInk(base)
+        canvas.drawText(glyph, cx, cy - (delChipText.descent() + delChipText.ascent()) / 2, delChipText)
+    }
+
+    private fun drawDeleteLabel(canvas: Canvas, text: String, wantedCx: Float, maxRight: Float, cy: Float) {
+        val d = dp
+        delLabelText.textSize = 19 * d
+        val tw = delLabelText.measureText(text)
+        val lw = tw + 28 * d
+        val lh = 34 * d
+        val minL = 4 * d
+        val l = (wantedCx - lw / 2f).coerceIn(minL, maxOf(minL, maxRight - lw))
+        delRect.set(l, cy - lh / 2f, l + lw, cy + lh / 2f)
+        val r = 10 * d
+        delRectShadow.set(delRect)
+        delRectShadow.offset(0f, 2 * d)
+        canvas.drawRoundRect(delRectShadow, r, r, delLabelShadow)
+        delLabelBg.color = 0xF7FFFFFF.toInt()
+        canvas.drawRoundRect(delRect, r, r, delLabelBg)
+        delLabelBorder.strokeWidth = 1.5f * d
+        delLabelBorder.color = theme.getValue("accent")
+        canvas.drawRoundRect(delRect, r, r, delLabelBorder)
+        delLabelText.color = 0xFF111111.toInt()
+        canvas.drawText(text, delRect.centerX(), delRect.centerY() - (delLabelText.descent() + delLabelText.ascent()) / 2, delLabelText)
+    }
+
+    /** チップの地の色の上で読める字の色 (テーマの字の色が読めなければ黒か白) */
+    private fun readableInk(bg: Int): Int {
+        val ink = theme.getValue("textPrimary") or 0xFF000000.toInt()
+        if (contrast(ink, bg) >= GUIDE_MIN_CONTRAST) return ink
+        return if (contrast(bg, Color.BLACK) >= contrast(bg, Color.WHITE)) Color.BLACK else Color.WHITE
+    }
+
+    /** アクセント色の上で読める字の色 (onAccent が読めなければ黒か白の読める方) */
+    private fun accentInk(bg: Int): Int {
+        val on = theme.getValue("onAccent") or 0xFF000000.toInt()
+        if (contrast(bg, on) >= GUIDE_MIN_CONTRAST) return on
+        return if (contrast(bg, Color.BLACK) >= contrast(bg, Color.WHITE)) Color.BLACK else Color.WHITE
     }
 
     // ---------------------------------------------------------------- 操作
@@ -228,11 +345,15 @@ class KeyboardView(
             MotionEvent.ACTION_MOVE -> {
                 val i = e.findPointerIndex(activeId)
                 if (i >= 0) {
-                    val d = dir(e.getX(i) - startX, e.getY(i) - startY)
-                    if (d != 0) cancelLong()   // 指をずらしたら長押しではない
-                    if (d != flickDir) {
-                        flickDir = d
-                        invalidate()
+                    if (activeRow == 0 && activeCol == 4) {
+                        updateDeleteStage(e.getX(i) - startX, e.getY(i) - startY)
+                    } else {
+                        val d = dir(e.getX(i) - startX, e.getY(i) - startY)
+                        if (d != 0) cancelLong()   // 指をずらしたら長押しではない
+                        if (d != flickDir) {
+                            flickDir = d
+                            invalidate()
+                        }
                     }
                 }
             }
@@ -243,6 +364,8 @@ class KeyboardView(
             MotionEvent.ACTION_CANCEL -> {
                 stopRepeat()
                 cancelLong()
+                deleteStage = DEL_CENTER
+                deleteRepeating = false
                 activeRow = -1
                 activeCol = -1
                 activeId = -1
@@ -257,10 +380,55 @@ class KeyboardView(
         stopRepeat()
         cancelLong()
         val i = e.findPointerIndex(activeId)
-        if (activeRow >= 0 && !longFired && i >= 0) onUp(activeRow, activeCol, dir(e.getX(i) - startX, e.getY(i) - startY))
+        if (activeRow == 0 && activeCol == 4) {
+            // 削除キー: 離した位置の段で実行する (中央なら 1 文字削除 = Backspace)
+            if (i >= 0) updateDeleteStage(e.getX(i) - startX, e.getY(i) - startY)
+            when (deleteStage) {
+                DEL_LINE_LEFT -> h.handleDeleteToLineStart()
+                DEL_ALL_LEFT -> h.handleDeleteAllBefore()
+                DEL_FORWARD -> h.handleDeleteForward()
+                DEL_ALL_RIGHT -> h.handleDeleteAllAfter()
+                else -> if (!deleteRepeating) h.handleBackspace()
+            }
+            deleteStage = DEL_CENTER
+            deleteRepeating = false
+        } else if (activeRow >= 0 && !longFired && i >= 0) {
+            onUp(activeRow, activeCol, dir(e.getX(i) - startX, e.getY(i) - startY))
+        }
         activeRow = -1
         activeCol = -1
         activeId = -1
+    }
+
+    /** 削除キーの指の位置 (押した所からのずれ) から、いまの段を決める (ATOK 風: 左 1 段 = 行頭削除、左 2 段 = 左全削除、上 1 段 = Delete、上 2 段 = 右全削除) */
+    private fun deleteStageFor(dx: Float, dy: Float): Int {
+        val left = -dx
+        val up = -dy
+        return when {
+            left >= DEL_STAGE2_DP * dp && left >= up -> DEL_ALL_LEFT
+            up >= DEL_STAGE2_DP * dp && up > left -> DEL_ALL_RIGHT
+            left >= DEL_STAGE1_DP * dp && left >= up -> DEL_LINE_LEFT
+            up >= DEL_STAGE1_DP * dp && up > left -> DEL_FORWARD
+            else -> DEL_CENTER
+        }
+    }
+
+    private fun updateDeleteStage(dx: Float, dy: Float) {
+        val st = deleteStageFor(dx, dy)
+        if (st == deleteStage) return
+        deleteStage = st
+        if (st != DEL_CENTER) {
+            stopRepeat()   // スライドで別モードに入ったら長押しの連続削除は止める
+            deleteRepeating = false
+            cancelLong()
+        }
+        flickDir = when (st) {
+            DEL_LINE_LEFT, DEL_ALL_LEFT -> 1
+            DEL_FORWARD, DEL_ALL_RIGHT -> 2
+            else -> 0
+        }
+        haptic()
+        invalidate()
     }
 
     // 長押し: 記号 → 片手 (左)、空白 → 片手 (右)。もう一度で元に戻る (HarmonyOS 版と同じキー)
@@ -290,7 +458,18 @@ class KeyboardView(
             c == 4 && r == 2 -> armLong("onehand-right")
         }
         when {
-            c == 4 && r == 0 -> startRepeat(500, 100, 100) { h.handleBackspace() }
+            c == 4 && r == 0 -> {
+                // 削除キー: タップは離したとき (release) に 1 文字削除。押し続けたら 500ms で連続削除を始める
+                // (押した瞬間には消さない。スライドして上 1 段の Delete などを選んだときに、左の字が先に消えないように)
+                deleteStage = DEL_CENTER
+                deleteRepeating = false
+                startRepeat(500, 100, 100, immediate = false) {
+                    if (deleteStage == DEL_CENTER) {
+                        deleteRepeating = true
+                        h.handleBackspace()
+                    }
+                }
+            }
             c == 0 && r == 1 -> startRepeat(400, 110, 40) { h.handleCursorLeft() }
             c == 4 && r == 1 -> startRepeat(400, 110, 40) { h.handleCursorRight() }
         }
@@ -350,8 +529,8 @@ class KeyboardView(
         }
     }
 
-    private fun startRepeat(delay: Long, interval: Long, fast: Long, action: () -> Unit) {
-        action()
+    private fun startRepeat(delay: Long, interval: Long, fast: Long, immediate: Boolean = true, action: () -> Unit) {
+        if (immediate) action()
         val started = System.currentTimeMillis()
         val r = object : Runnable {
             override fun run() {
@@ -593,6 +772,16 @@ class KeyboardView(
         private val FLICK_X = intArrayOf(0, -1, 0, 1, 0)
         private val FLICK_Y = intArrayOf(0, 0, -1, 0, 1)
 
+        /** 削除フリックのしきい値 (dp): 1 段 18dp から、2 段 55dp から */
+        private const val DEL_STAGE1_DP = 18f
+        private const val DEL_STAGE2_DP = 55f
+        /** 削除フリックの段: 0 中央 (Backspace), 1 左 1 段 (行頭削除), 2 左 2 段 (左全削除), 3 上 1 段 (Delete), 4 上 2 段 (右全削除) */
+        private const val DEL_CENTER = 0
+        private const val DEL_LINE_LEFT = 1
+        private const val DEL_ALL_LEFT = 2
+        private const val DEL_FORWARD = 3
+        private const val DEL_ALL_RIGHT = 4
+
         private val ASCII_PUNCT = mapOf("、" to ",", "。" to ".", "！" to "!", "？" to "?", "…" to "...")
     }
 }
@@ -615,10 +804,12 @@ class FlickGuideOverlayView(context: Context, private val kb: KeyboardView) : Vi
     }
 
     override fun onDraw(canvas: Canvas) {
-        if (!kb.guideShown) return
+        if (!kb.guideShown && !kb.deleteGuideShown) return
         kb.getLocationInWindow(kbLoc)
         getLocationInWindow(myLoc)
-        kb.drawGuide(canvas, (kbLoc[0] - myLoc[0]).toFloat(), (kbLoc[1] - myLoc[1]).toFloat())
+        val ox = (kbLoc[0] - myLoc[0]).toFloat()
+        val oy = (kbLoc[1] - myLoc[1]).toFloat()
+        if (kb.deleteGuideShown) kb.drawDeleteGuide(canvas, ox, oy) else kb.drawGuide(canvas, ox, oy)
     }
 }
 

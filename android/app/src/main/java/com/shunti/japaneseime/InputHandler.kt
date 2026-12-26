@@ -644,6 +644,87 @@ class InputHandler(
         }
     }
 
+    // ---------------------------------------------------------------- ATOK 風 2 段階削除フリック (削除キーをスライド)
+    /** 左 1 段: 行頭 (直前の改行) まで削除。改行が無ければ先頭まで */
+    fun handleDeleteToLineStart() = deleteSweep(left = true, single = true)
+
+    /** 左 2 段: カーソルより左をすべて削除 */
+    fun handleDeleteAllBefore() = deleteSweep(left = true, single = false)
+
+    /** 上 1 段: カーソルより右の 1 文字 (サロゲートペアも 1 字) を削除 */
+    fun handleDeleteForward() = deleteSweep(left = false, single = true)
+
+    /** 上 2 段: カーソルより右をすべて削除 */
+    fun handleDeleteAllAfter() = deleteSweep(left = false, single = false)
+
+    /**
+     * ATOK 風削除フリックの実体。未確定の読み (composing) があるときは、左の削除は読みをキャンセルしてから
+     * 確定済みの字を消す。右の削除は安全のため何もしない。消した字は「取消」で戻せるよう hostUndoStack に積む
+     */
+    private fun deleteSweep(left: Boolean, single: Boolean) {
+        if (dropIfTaken()) return
+        dismissPendingInferred()
+        if (pendingEditActive && inputState == InputState.IDLE && composingText.isEmpty()) {
+            if (left && single) backspacePendingEdit() else cancelPendingInferred()
+            return
+        }
+        if (inputState != InputState.IDLE) {
+            if (!left) return   // 未確定の読みがあるときの右削除は何もしない (安全のため)
+            resetComposition()  // 未確定の読みをキャンセル (入力欄からも消す)
+        }
+        val ic = host.ic ?: return
+        retype = null
+        val sel = ic.getSelectedText(0)
+        if (!sel.isNullOrEmpty()) {
+            // 選択があるときは、まず選択を消す (1 段はそこで終わり、2 段は続けて左右を消す)
+            val at = cursor()
+            ic.commitText("", 1)
+            at?.let { pushHostOp(false, sel.toString(), it) }
+            if (single) {
+                afterDelete()
+                return
+            }
+        }
+        if (left) {
+            val before = ic.getTextBeforeCursor(DELETE_SWEEP_MAX, 0)?.toString() ?: return
+            val len = if (single) {
+                val nl = before.lastIndexOf('\n')
+                if (nl < 0) before.length else before.length - nl - 1
+            } else before.length
+            if (len <= 0) return
+            val at = cursor()
+            val text = before.substring(before.length - len)
+            ic.deleteSurroundingText(len, 0)
+            at?.let { pushHostOp(false, text, it - len) }
+            repeat(len) { SentenceFlow.backspace() }
+            UnknownWordLearner.abandonRun()
+        } else {
+            val after = ic.getTextAfterCursor(DELETE_SWEEP_MAX, 0)?.toString() ?: return
+            if (after.isEmpty()) return
+            val len = if (single) {
+                val bi = BreakIterator.getCharacterInstance()
+                bi.setText(after)
+                bi.next()
+            } else after.length
+            if (len <= 0) return
+            val at = cursor()
+            ic.deleteSurroundingText(0, len)
+            at?.let { pushHostOp(false, after.substring(0, len), at) }
+            UnknownWordLearner.abandonRun()
+        }
+        afterDelete()
+    }
+
+    private fun afterDelete() {
+        if (lastEmailStrip.isNotEmpty() && predictions == lastEmailStrip) {
+            predictions = emailStrip()
+            lastEmailStrip = predictions
+        } else {
+            predictions = emptyList()
+        }
+        host.render()
+    }
+
     fun handleEnterKey() {
         if (dropIfTaken()) return   // 「確定」のキーが、そのまま送信にならないように
         dismissPendingInferred()
@@ -1988,6 +2069,7 @@ class InputHandler(
         private val TAIL_PARTICLES = listOf("ですね", "ですよ", "でした", "です", "だね", "だよ", "だな", "すぎる", "すぎ", "ね", "よ", "な", "わ", "だ")
         private val EMAIL_TAIL = Regex("""[A-Za-z0-9._%+-]*[@＠]([A-Za-z0-9.-]*)$""")
         private const val MAX_HOST_UNDO = 50
+        private const val DELETE_SWEEP_MAX = 10000   // 削除フリックで読み取るカーソルの左右の長さ
         private val RANGE_BG = Color.argb(0x60, 0x4C, 0x8D, 0xFF)
         private const val BUNSETSU_PUNCT = "、。！？!?"
         private val PASSWORD_VARIATIONS = setOf(
