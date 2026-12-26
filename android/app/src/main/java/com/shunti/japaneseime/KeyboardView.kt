@@ -59,6 +59,9 @@ class KeyboardView(
     /** 上下左右の字が乗る所の円の色。字の色はこれに対して読める色にする */
     private var guideDiscMid = 0
 
+    /** 丸いフリックガイドを候補の帯より上に描く重ね (KkcIme が root の最前面に置く) */
+    var guideOverlay: FlickGuideOverlayView? = null
+
     // 押しているキー (行, 列)。列は 0..4 (0 と 4 が左右の機能キー)
     private var activeRow = -1
     private var activeCol = -1
@@ -179,13 +182,29 @@ class KeyboardView(
                 canvas.drawText(if (key.special == "punct") punct(s) else s, x, y - (hint.descent() + hint.ascent()) / 2, hint)
             }
         }
-        // 押しているフリックのキーの上に、丸いフリックガイドを出す (向きに字があるキーだけ)
-        if (activeRow in 0..3 && activeCol in 1..3) {
-            val key = g.getOrNull(activeRow)?.getOrNull(activeCol - 1)
-            if (key != null && hasFlick(key)) {
-                drawFlickGuide(canvas, key, (activeCol + 0.5f) * w, 4 * dp + activeRow * rowH + 3 * dp)
-            }
-        }
+        // 丸いフリックガイドはこの View の中ではなく、root の最前面の重ね (FlickGuideOverlayView) が描く。
+        // ここで描くと自分の上端 (候補の帯との境目) でクリップされて円の上側が切れるため
+    }
+
+    /** いまフリックガイドを出す状態か (向きに字があるキーを押している) */
+    val guideShown: Boolean get() = guideKey() != null
+
+    private fun guideKey(): Tables.FlickKey? {
+        if (activeRow !in 0..3 || activeCol !in 1..3) return null
+        val key = grid().getOrNull(activeRow)?.getOrNull(activeCol - 1) ?: return null
+        return if (hasFlick(key)) key else null
+    }
+
+    /**
+     * 丸いフリックガイドを、この KeyboardView の左上を (originX, originY) に置いた canvas に描く。
+     * 重ね (FlickGuideOverlayView) の onDraw から呼ばれる
+     */
+    fun drawGuide(canvas: Canvas, originX: Float, originY: Float) {
+        val key = guideKey() ?: return
+        canvas.save()
+        canvas.translate(originX, originY)
+        drawFlickGuide(canvas, key, (activeCol + 0.5f) * colW(), 4 * dp + activeRow * rowH + 3 * dp)
+        canvas.restore()
     }
 
     // ---------------------------------------------------------------- 操作
@@ -394,6 +413,11 @@ class KeyboardView(
         canvas.save()
         canvas.translate(cx, cy)
 
+        // guidePaint は前の描画で縁の半透明の色 (guideRimColor) を入れたままになっている。その alpha は
+        // Shader にも掛かるので、そのまま円を描くと下のキーの字が透けて見える。不透明に戻してから塗る
+        guidePaint.shader = null
+        guidePaint.style = Paint.Style.FILL
+        guidePaint.color = Color.BLACK   // alpha 255 に戻す (色は Shader が決める)
         guidePaint.shader = guideShadowShader
         canvas.drawCircle(0f, 2.5f * d, r * 1.10f, guidePaint)
         guidePaint.shader = guideDiscShader
@@ -403,6 +427,7 @@ class KeyboardView(
         guidePaint.strokeWidth = 1.5f * d
         guidePaint.color = guideRimColor()
         canvas.drawCircle(0f, 0f, r - 0.75f * d, guidePaint)
+        guidePaint.color = Color.BLACK   // 縁の alpha をバッジの塗りに持ち越さない
         guidePaint.style = Paint.Style.FILL
 
         big.isFakeBoldText = true
@@ -540,13 +565,12 @@ class KeyboardView(
     }
 
     /**
-     * フリックガイドはこの View の上 (候補の帯) にはみ出して描く。子の再描画は子の範囲までしか
-     * 消えないので、根も描き直す。そうしないとキーの上にガイドの跡が残ることがある
+     * フリックガイドは候補の帯より上に重ねて描く (FlickGuideOverlayView) ので、キーの側が
+     * 描き直しになったら重ねも描き直す。そうしないとキーの上にガイドの跡が残ることがある
      */
     override fun invalidate() {
         super.invalidate()
-        val root = rootView
-        if (root !== this) root.invalidate()
+        guideOverlay?.invalidate()
     }
 
     companion object {
@@ -570,6 +594,31 @@ class KeyboardView(
         private val FLICK_Y = intArrayOf(0, 0, -1, 0, 1)
 
         private val ASCII_PUNCT = mapOf("、" to ",", "。" to ".", "！" to "!", "？" to "?", "…" to "...")
+    }
+}
+
+/**
+ * 丸いフリックガイドを描くだけの重ね。KkcIme が root の最後の子として画面いっぱいに置く。
+ * 候補の帯より上に重なるので、最上段のキーを押しても円の上側 (バッジ) がクリップされずに描ける。
+ * 押しても触れない (return false なので、タッチは下の KeyboardView にそのまま届く)
+ */
+@SuppressLint("ViewConstructor")
+class FlickGuideOverlayView(context: Context, private val kb: KeyboardView) : View(context) {
+    private val kbLoc = IntArray(2)
+    private val myLoc = IntArray(2)
+
+    init {
+        isClickable = false
+        isFocusable = false
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        setWillNotDraw(false)
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        if (!kb.guideShown) return
+        kb.getLocationInWindow(kbLoc)
+        getLocationInWindow(myLoc)
+        kb.drawGuide(canvas, (kbLoc[0] - myLoc[0]).toFloat(), (kbLoc[1] - myLoc[1]).toFloat())
     }
 }
 

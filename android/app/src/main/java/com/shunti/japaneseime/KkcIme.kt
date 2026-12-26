@@ -198,7 +198,6 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
         val mv = MenuView(this, this, ::tick).also { it.theme = theme; it.totalH = kbH }
         val vp = VoicePanel(this, ::tick).also { it.host = this; it.theme = theme; it.totalH = kbH; it.visibility = View.GONE; it.learn = voiceLearn }
         val frame = FrameLayout(this).apply {
-            clipChildren = false   // 押している間に出る丸いフリックガイドをキーの上 (候補の帯) にはみ出して描くため
             addView(kb)
             addView(qw)
             addView(gd)
@@ -303,6 +302,13 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
             }
             r.post { r.requestApplyInsets() }
         }
+        // 丸いフリックガイドだけを描く最前面の重ね (最後の子)。候補の帯にも切られないようにする。
+        // 触れないので、タッチは下のキーボードにそのまま届く。フローティングの塊 (elevation 8dp) より上に置く
+        val guide = FlickGuideOverlayView(this, kb).also {
+            it.elevation = (if (floating) 9 else 0) * dp
+            kb.guideOverlay = it
+        }
+        r.addView(guide, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         bar = b
         scroll = sc
         suggBox = sBox
