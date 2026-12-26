@@ -43,7 +43,7 @@ const FLICK_GRID: FlickKeyDef[][] = [
   [
     { center: '゛', up: '゜', down: '小', special: 'dakuten' },
     { center: 'わ', up: 'ん', right: 'ー', down: '～', left: 'を' },
-    { center: '、', up: '？', right: '！', down: '…', left: '。', special: 'punct' },
+    { center: '、', up: '？', right: '！', down: '・', left: '。', special: 'punct' },
   ],
 ];
 

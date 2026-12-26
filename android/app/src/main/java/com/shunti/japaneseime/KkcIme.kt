@@ -170,7 +170,7 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
 
     // ---------------------------------------------------------------- 画面の組み立て
     private fun sig() = listOf(
-        settings.isDark(this), settings.heightPercent, settings.flickHints, settings.widthPercent, settings.offsetPercent, settings.bottomExtraDp,
+        settings.theme, settings.isDark(this), settings.heightPercent, settings.flickHints, settings.widthPercent, settings.offsetPercent, settings.bottomExtraDp,
         settings.oneHanded, settings.floating, resources.configuration.orientation,
     ).joinToString("/")
 
@@ -178,7 +178,7 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
         val dp = resources.displayMetrics.density
         val screenW = resources.displayMetrics.widthPixels
         viewSig = sig()
-        theme = if (settings.isDark(this)) tables.DARK_THEME else tables.LIGHT_THEME
+        theme = Themes.of(tables, settings.theme, settings.systemDark(this))
         val floating = settings.floating
         val side = if (floating) "off" else settings.oneHanded
         val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -198,6 +198,7 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
         val mv = MenuView(this, this, ::tick).also { it.theme = theme; it.totalH = kbH }
         val vp = VoicePanel(this, ::tick).also { it.host = this; it.theme = theme; it.totalH = kbH; it.visibility = View.GONE; it.learn = voiceLearn }
         val frame = FrameLayout(this).apply {
+            clipChildren = false   // 押している間に出る丸いフリックガイドをキーの上 (候補の帯) にはみ出して描くため
             addView(kb)
             addView(qw)
             addView(gd)
@@ -641,7 +642,7 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
     // ---------------------------------------------------------------- MenuView.Host
     override val oneHanded get() = if (settings.floating) "off" else settings.oneHanded
     override val floating get() = settings.floating
-    override val themeLabel get() = listOf("端末", "ライト", "ダーク")[settings.theme.coerceIn(0, 2)]
+    override val themeLabel get() = Themes.label(settings.theme)
     override val clipHistory: List<ClipStore.Clip> get() = clipStore.list()
 
     private fun rebuild() {
@@ -661,7 +662,7 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
     }
 
     override fun cycleTheme() {
-        settings.theme = (settings.theme + 1) % 3
+        settings.theme = (settings.theme + 1) % Themes.LABELS.size
         setInputView(onCreateInputView())   // メニューを開いたまま色だけ変える
     }
 

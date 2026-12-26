@@ -178,7 +178,7 @@ class MainActivity : Activity() {
 
         section("見た目")
         col.addView(text("テーマ", 14f, secondary = true))
-        col.addView(radios(listOf("端末に合わせる", "ライト", "ダーク"), settings.theme) { settings.theme = it })
+        col.addView(radios(Themes.LABELS, settings.theme) { settings.theme = it })
         val hLabel = text("", 14f, secondary = true)
         fun showH(v: Int) { hLabel.text = "キーボードの高さ  $v%" }
         showH(settings.heightPercent)

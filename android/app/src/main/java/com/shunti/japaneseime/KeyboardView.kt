@@ -3,8 +3,11 @@ package com.shunti.japaneseime
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.RadialGradient
 import android.graphics.RectF
+import android.graphics.Shader
 import android.os.Handler
 import android.os.Looper
 import android.view.MotionEvent
@@ -40,6 +43,22 @@ class KeyboardView(
     private val hint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; typeface = JpFont.get(context) }
     private val rect = RectF()
 
+    // 丸いフリックガイド (押しているキーの上に浮かぶ円。テーマの色に従う)
+    private val guidePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    /** ガイドの座標 (0, 0 を中心) で作る。テーマの色が変わったときだけ作り直す */
+    private var guideShadowShader: Shader? = null
+    private var guideDiscShader: Shader? = null
+    private var guideBadgeShadowShader: Shader? = null
+    private var guideBadgeShader: Shader? = null
+    private var guideShadersReady = false
+    private var guideShadersDark = false
+    private var guideShadersBackground = 0
+    private var guideShadersKey = 0
+    private var guideShadersPreview = 0
+    private var guideShadersAccent = 0
+    /** 上下左右の字が乗る所の円の色。字の色はこれに対して読める色にする */
+    private var guideDiscMid = 0
+
     // 押しているキー (行, 列)。列は 0..4 (0 と 4 が左右の機能キー)
     private var activeRow = -1
     private var activeCol = -1
@@ -63,6 +82,7 @@ class KeyboardView(
         big.textSize = 22 * dp
         small.textSize = 13 * dp
         hint.textSize = 10 * dp
+        guideShadersReady = false   // テーマが変わったらガイドの色も作り直す
     }
 
     private fun grid(): List<List<Tables.FlickKey>> = when {
@@ -157,6 +177,13 @@ class KeyboardView(
                 val x = cx + when (d) { 1 -> -dx; 3 -> dx; else -> 0f }
                 val y = cy + when (d) { 2 -> -dy; 4 -> dy; else -> 0f }
                 canvas.drawText(if (key.special == "punct") punct(s) else s, x, y - (hint.descent() + hint.ascent()) / 2, hint)
+            }
+        }
+        // 押しているフリックのキーの上に、丸いフリックガイドを出す (向きに字があるキーだけ)
+        if (activeRow in 0..3 && activeCol in 1..3) {
+            val key = g.getOrNull(activeRow)?.getOrNull(activeCol - 1)
+            if (key != null && hasFlick(key)) {
+                drawFlickGuide(canvas, key, (activeCol + 0.5f) * w, 4 * dp + activeRow * rowH + 3 * dp)
             }
         }
     }
@@ -327,8 +354,221 @@ class KeyboardView(
         return if (abs(dx) >= abs(dy)) (if (dx > 0) 3 else 1) else (if (dy < 0) 2 else 4)
     }
 
+    /** 向きに字があるキーか (「a/A」のようにフリックの無いキーにはガイドを出さない) */
+    private fun hasFlick(key: Tables.FlickKey) =
+        key.special != "case" && (key.left != null || key.up != null || key.right != null || key.down != null)
+
+    /** 向き dir の字 (無い向きは空白) */
+    private fun guideChar(key: Tables.FlickKey, dir: Int): Char {
+        val s = when (dir) {
+            1 -> key.left
+            2 -> key.up
+            3 -> key.right
+            4 -> key.down
+            else -> key.center
+        } ?: return ' '
+        return if (s.isEmpty()) ' ' else s[0]
+    }
+
+    /**
+     * 丸いフリックガイド (Sweet IME のカスタムと同じ): 押しているキーの上に直径 120dp の円を浮かべ、
+     * 上下左右と中央の 5 つの字をいつも全部見せる。指で選んでいる向きは、アクセント色の丸いバッジに
+     * 高コントラストの字で示す。色はテーマに従う (ライトはアクセントで色づけた白い円、ダークは
+     * preview の色を深くした円にアクセントの縁。バッジは accent から作り、字は読める色に決める)
+     */
+    private fun drawFlickGuide(canvas: Canvas, key: Tables.FlickKey, keyCenterX: Float, keyTop: Float) {
+        ensureGuideShaders()
+        val d = dp
+        val r = GUIDE_RADIUS_DP * d
+        // 左右には画面からはみ出さない所へ寄せる
+        val cx = if (width < 2 * r + 4 * d) width / 2f else keyCenterX.coerceIn(r + 2 * d, width - r - 2 * d)
+        // 押したキーのすぐ上。親のレイアウトは子を切らないので、円は上の候補の帯に重なってよい
+        val cy = maxOf(keyTop - 4 * d - r, r - GUIDE_OVERFLOW_DP * d)
+
+        // 字の無い向きを選んでいたら、中央を選んでいることにする
+        var selected = flickDir
+        if (selected !in 0..4 || guideChar(key, selected) == ' ') selected = 0
+        val offset = GUIDE_OFFSET_DP * d
+        val br = GUIDE_BADGE_RADIUS_DP * d
+
+        canvas.save()
+        canvas.translate(cx, cy)
+
+        guidePaint.shader = guideShadowShader
+        canvas.drawCircle(0f, 2.5f * d, r * 1.10f, guidePaint)
+        guidePaint.shader = guideDiscShader
+        canvas.drawCircle(0f, 0f, r, guidePaint)
+        guidePaint.shader = null
+        guidePaint.style = Paint.Style.STROKE
+        guidePaint.strokeWidth = 1.5f * d
+        guidePaint.color = guideRimColor()
+        canvas.drawCircle(0f, 0f, r - 0.75f * d, guidePaint)
+        guidePaint.style = Paint.Style.FILL
+
+        big.isFakeBoldText = true
+        big.color = guideGlyphColor()
+        big.textSize = 25 * d
+        for (i in 0..4) {
+            if (i == selected) continue
+            val ch = guideChar(key, i)
+            if (ch == ' ') continue
+            drawGuideChar(canvas, ch, FLICK_X[i] * offset, FLICK_Y[i] * offset)
+        }
+
+        val bx = FLICK_X[selected] * offset
+        val by = FLICK_Y[selected] * offset
+        guidePaint.shader = guideBadgeShadowShader
+        canvas.drawCircle(bx, by + 1.6f * d, br * 1.28f, guidePaint)
+        guidePaint.shader = guideBadgeShader
+        canvas.drawCircle(bx, by, br, guidePaint)
+        guidePaint.shader = null
+        big.color = guideBadgeInk()
+        big.textSize = 24 * d
+        drawGuideChar(canvas, guideChar(key, selected), bx, by)
+
+        big.isFakeBoldText = false
+        canvas.restore()
+    }
+
+    private fun drawGuideChar(canvas: Canvas, ch: Char, x: Float, y: Float) {
+        canvas.drawText(ch.toString(), x, y - (big.descent() + big.ascent()) / 2, big)
+    }
+
+    /** 円の縁: ライトは白い光、ダークはアクセントの半透明の光 */
+    private fun guideRimColor(): Int =
+        if (guideShadersDark) (0x8c shl 24) or (theme.getValue("accent") and 0xffffff) else 0x99FFFFFF.toInt()
+
+    /** 選んでいない 4 つの字の色 (テーマの字の色が円の上で読めなければ黒か白) */
+    private fun guideGlyphColor(): Int {
+        val ink = theme.getValue("textPrimary") or 0xFF000000.toInt()
+        if (contrast(ink, guideDiscMid) >= GUIDE_MIN_CONTRAST) return ink
+        return if (contrast(guideDiscMid, Color.BLACK) >= contrast(guideDiscMid, Color.WHITE)) Color.BLACK else Color.WHITE
+    }
+
+    /** 選んでいるバッジの字: onAccent がアクセントの上で読めればそれ、読めなければ黒か白の読める方 */
+    private fun guideBadgeInk(): Int {
+        val accent = theme.getValue("accent")
+        val on = theme.getValue("onAccent") or 0xFF000000.toInt()
+        if (contrast(accent, on) >= GUIDE_MIN_CONTRAST) return on
+        return if (contrast(accent, Color.BLACK) >= contrast(accent, Color.WHITE)) Color.BLACK else Color.WHITE
+    }
+
+    /**
+     * ガイドの Shader を今のテーマの色で作る (座標はガイドの中心が 0, 0)。描くたびに呼ぶが、
+     * ガイドに使う色が変わったときだけ作り直す (毎コマは作らない)
+     */
+    private fun ensureGuideShaders() {
+        val background = theme.getValue("panelBg")
+        val key = theme.getValue("keyBg")
+        val preview = theme.getValue("previewBg")
+        val accent = theme.getValue("accent")
+        val dark = luminance(background) < 0.4f
+        if (guideShadersReady && guideShadersDark == dark && guideShadersBackground == background
+            && guideShadersKey == key && guideShadersPreview == preview && guideShadersAccent == accent) return
+        guideShadersReady = true
+        guideShadersDark = dark
+        guideShadersBackground = background
+        guideShadersKey = key
+        guideShadersPreview = preview
+        guideShadersAccent = accent
+
+        val d = dp
+        val r = GUIDE_RADIUS_DP * d
+        val shadowA = (if (dark) 0x99 else 0x66) shl 24
+        val shadowB = (if (dark) 0x70 else 0x55) shl 24
+        guideShadowShader = RadialGradient(0f, 2.5f * d, r * 1.10f,
+            intArrayOf(shadowA, shadowB, 0), floatArrayOf(0.78f, 0.87f, 1f), Shader.TileMode.CLAMP)
+
+        val disc: IntArray
+        if (dark) {
+            // 深い円: 上に preview の色の光、その下にアクセントの光、縁へ向けて背景の色に沈む
+            disc = intArrayOf(
+                blend(preview, Color.WHITE, 0.14f),
+                blend(preview, accent, 0.10f),
+                blend(preview, background, 0.55f),
+                blend(preview, background, 0.88f),
+            )
+        } else {
+            // つやのある淡い円: 上が白、縁へ向けてキーの色にアクセントを混ぜた色
+            disc = intArrayOf(
+                blend(Color.WHITE, accent, 0.05f),
+                blend(Color.WHITE, accent, 0.20f),
+                blend(key, accent, 0.34f),
+                blend(key, accent, 0.48f),
+            )
+        }
+        guideDiscMid = disc[2]
+        guideDiscShader = RadialGradient(0f, -0.42f * r, r * 1.45f,
+            disc, floatArrayOf(0f, 0.36f, 0.72f, 1f), Shader.TileMode.CLAMP)
+
+        val br = GUIDE_BADGE_RADIUS_DP * d
+        val badgeShadow = blend(Color.BLACK, accent, if (dark) 0.20f else 0.15f) and 0xffffff
+        guideBadgeShadowShader = RadialGradient(0f, 1.6f * d, br * 1.28f,
+            intArrayOf((0x66 shl 24) or badgeShadow, (0x40 shl 24) or badgeShadow, 0),
+            floatArrayOf(0.72f, 0.85f, 1f), Shader.TileMode.CLAMP)
+        guideBadgeShader = RadialGradient(-0.18f * br, -0.38f * br, br * 1.55f,
+            intArrayOf(
+                blend(accent, Color.WHITE, 0.40f),
+                blend(accent, Color.WHITE, 0.12f),
+                blend(accent, Color.BLACK, 0.20f),
+                blend(accent, Color.BLACK, 0.34f),
+            ),
+            floatArrayOf(0f, 0.42f, 0.82f, 1f), Shader.TileMode.CLAMP)
+    }
+
+    /** 2 色を混ぜる。f は b の割合 (0 で a、1 で b) */
+    private fun blend(a: Int, b: Int, f: Float): Int = Color.rgb(
+        Math.round(Color.red(a) + (Color.red(b) - Color.red(a)) * f),
+        Math.round(Color.green(a) + (Color.green(b) - Color.green(a)) * f),
+        Math.round(Color.blue(a) + (Color.blue(b) - Color.blue(a)) * f),
+    )
+
+    /** 相対輝度 (0 黒 〜 1 白。WCAG 2.x) */
+    private fun luminance(color: Int): Float = 0.2126f * linear(Color.red(color)) + 0.7152f * linear(Color.green(color)) + 0.0722f * linear(Color.blue(color))
+
+    /** sRGB の 1 チャンネル (0..255) を光の量に */
+    private fun linear(channel: Int): Float {
+        val c = channel / 255f
+        return if (c <= 0.03928f) c / 12.92f else Math.pow(((c + 0.055f) / 1.055f).toDouble(), 2.4).toFloat()
+    }
+
+    /** 2 色のコントラスト比 (WCAG、1〜21) */
+    private fun contrast(a: Int, b: Int): Float {
+        val la = luminance(a)
+        val lb = luminance(b)
+        return (maxOf(la, lb) + 0.05f) / (minOf(la, lb) + 0.05f)
+    }
+
+    /**
+     * フリックガイドはこの View の上 (候補の帯) にはみ出して描く。子の再描画は子の範囲までしか
+     * 消えないので、根も描き直す。そうしないとキーの上にガイドの跡が残ることがある
+     */
+    override fun invalidate() {
+        super.invalidate()
+        val root = rootView
+        if (root !== this) root.invalidate()
+    }
+
     companion object {
         const val LONG_MS = 450L
+
+        /** 丸いフリックガイド: 円の半径と、上下左右の字を置く中心からの距離 (dp。直径 120dp) */
+        private const val GUIDE_RADIUS_DP = 60f
+        private const val GUIDE_OFFSET_DP = 40f
+
+        /** 選んでいる向きを示すバッジの半径 (dp) */
+        private const val GUIDE_BADGE_RADIUS_DP = 19f
+
+        /** ガイドがキーの上にはみ出せる高さ (上の候補の帯 44dp のぶん、dp) */
+        private const val GUIDE_OVERFLOW_DP = 44f
+
+        /** ガイドの字に要るコントラスト (WCAG の大きい字の基準) */
+        private const val GUIDE_MIN_CONTRAST = 3f
+
+        /** 向き 0 タップ, 1 左, 2 上, 3 右, 4 下 の字の位置 */
+        private val FLICK_X = intArrayOf(0, -1, 0, 1, 0)
+        private val FLICK_Y = intArrayOf(0, 0, -1, 0, 1)
+
         private val ASCII_PUNCT = mapOf("、" to ",", "。" to ".", "！" to "!", "？" to "?", "…" to "...")
     }
 }

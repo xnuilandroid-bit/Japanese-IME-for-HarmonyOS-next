@@ -2,7 +2,6 @@ package com.shunti.japaneseime
 
 import android.content.Context
 import android.content.SharedPreferences
-import android.content.res.Configuration
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -176,11 +175,11 @@ class Settings(context: Context) {
         get() = p.getFloat("floatY", 0.45f)
         set(v) = p.edit().putFloat("floatY", v).apply()
 
-    fun isDark(context: Context): Boolean = when (theme) {
-        1 -> false
-        2 -> true
-        else -> (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-    }
+    /** 端末のダークモード */
+    fun systemDark(context: Context): Boolean = Themes.systemDark(context)
+
+    /** 選んでいるテーマがダークか (0 端末に合わせる・1 ライト・2 ダーク・3〜 追加のテーマ。Themes を見る) */
+    fun isDark(context: Context): Boolean = Themes.isDark(context, theme)
 
     val prefs get() = p
 
